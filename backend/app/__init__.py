@@ -1,0 +1,1 @@
+"""AutoMAX backend application package."""
