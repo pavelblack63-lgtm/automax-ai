@@ -42,3 +42,22 @@ docker compose exec postgres sh /scripts/restore.sh /backups/FILE.dump
 ```
 
 Восстановление выполняется только после остановки записи и подтверждения оператора.
+
+## Проверка archive backup
+
+```bash
+deploy/scripts/verify-backup.sh /backups/FILE.dump
+```
+
+Проверка должна отображать SHA-256 и подтверждать читаемость каталога архива через `pg_restore --list`.
+
+## PostgreSQL concurrency check
+
+На отдельной PostgreSQL тестовой базе:
+
+```bash
+TEST_POSTGRES_URL='postgresql+psycopg://USER:PASSWORD@HOST:5432/DB' \
+  PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_concurrent_postgres.py
+```
+
+Этот тест должен выполняться с реальной PostgreSQL и двумя конкурентными сессиями. Локальный skipped marker не является доказательством production-защиты.

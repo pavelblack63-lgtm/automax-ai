@@ -66,6 +66,14 @@
 - Добавлен PostgreSQL-concurrency test marker; он корректно skips when TEST_POSTGRES_URL absent.
 - Полный suite: 73 passed, 1 skipped.
 
+## 2026-12-18 — Финальная E2E и backup проверка
+- Реализован HTTP E2E flow: login, overview, create, reschedule, cancel.
+- Добавлен backup archive verification script и restore procedure.
+- Добавлены Docker scheduler/backup loop services.
+- Реальный Docker PostgreSQL/VPS запуск заблокирован overlay mount ограничением текущей среды.
+- PostgreSQL concurrency test выполняется при TEST_POSTGRES_URL; локально skip.
+- Полный набор тестов: 74 passed, 1 skipped.
+
 ## Остальные блокеры
 - Реальные Telegram/MAX сценарии требуют credentials, official API verification и production webhook settings.
 - Нужны реальный PostgreSQL concurrency test и backup/restore на VPS.
