@@ -2,7 +2,7 @@ import os
 import threading
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from app.bookings.models import BookingStatus
@@ -24,7 +24,7 @@ def test_postgres_advisory_lock_is_transaction_safe():
         session = Session(engine)
         try:
             barrier.wait(timeout=10)
-            session.execute(__import__("sqlalchemy").text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": worker_id})
+            session.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": worker_id})
             session.commit()
             results.append("ok")
         except Exception as exc:

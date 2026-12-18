@@ -74,6 +74,13 @@
 - PostgreSQL concurrency test выполняется при TEST_POSTGRES_URL; локально skip.
 - Полный набор тестов: 74 passed, 1 skipped.
 
+## 2026-12-18 — PostgreSQL/VPS выполнение
+- Установлен PostgreSQL 18 локально на Ubuntu.
+- Созданы test БД и пользователь, Alembic миграции 0001-0008 выполнены на PostgreSQL.
+- Реальный `TEST_POSTGRES_URL` concurrency test прошёл: 75 тестов full suite.
+- Создан `pg_dump` custom archive, checksum/pg_restore listing проверены.
+- Отдельная БД восстановлена и проверена контрольной строкой `automax-backup-smoke`.
+
 ## Остальные блокеры
 - Реальные Telegram/MAX сценарии требуют credentials, official API verification и production webhook settings.
 - Нужны реальный PostgreSQL concurrency test и backup/restore на VPS.
