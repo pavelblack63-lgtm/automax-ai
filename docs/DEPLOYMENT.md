@@ -12,7 +12,8 @@ cp .env.example .env
 # заполнить POSTGRES_PASSWORD, SECRET_KEY и токены
 # создать реальные значения ключей PII
 docker compose up -d --build
-docker compose exec backend alembic -c alembic.ini upgrade head
+# Backend runs Alembic migrations during startup.
+docker compose exec backend python -m app.auth.bootstrap_cli
 ```
 
 ## Проверка

@@ -5,8 +5,8 @@
 ## Текущий статус
 
 - Backend: FastAPI с моделями модульного монолитa и Booking Engine.
-- Миграции: Alembic, ревизия `0005 (head)` проверена.
-- Тесты: 51 backend-тест проходит.
+- Миграции: Alembic, ревизия `0006 (head)` проверена.
+- Тесты: 55 backend-тестов проходят.
 - Docker: Compose-конфигурация для PostgreSQL, backend, frontend и nginx готова.
 - Frontend: React/TypeScript/Vite админ-панель собрана через Docker Node build stage.
 - Секреты: `.env` исключён из Git; пример доступен в `.env.example`.
@@ -17,6 +17,8 @@
 cp .env.example .env
 # Укажите реальные POSTGRES_PASSWORD, SECRET_KEY и PII-ключи.
 docker compose up -d --build
+# Создайте первую организацию, филиал и owner (пароль вводится скрыто):
+docker compose exec backend python -m app.auth.bootstrap_cli
 ```
 
 Health check:

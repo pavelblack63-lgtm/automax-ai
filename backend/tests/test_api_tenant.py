@@ -13,7 +13,7 @@ def test_health_without_tenant():
 def test_organizations_requires_tenant_context():
     response = client.get("/api/v1/organizations")
     assert response.status_code == 401
-    assert "Tenant context" in response.json()["detail"]
+    assert response.json()["detail"] == "Authentication required"
 
 
 def test_branches_requires_tenant_context():

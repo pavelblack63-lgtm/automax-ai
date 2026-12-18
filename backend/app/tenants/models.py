@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, UniqueConstraint
@@ -20,7 +20,7 @@ class Organization(Base):
     email: Mapped[str | None] = mapped_column(String(255))
     timezone: Mapped[str] = mapped_column(String(100), default="Europe/Moscow")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     branches: Mapped[list["Branch"]] = relationship(back_populates="organization")
 

@@ -1,27 +1,492 @@
-from fastapi import APIRouter, Depends, HTTPException
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from app.tenants.context import get_tenant
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.auth.dependencies import current_user, require_role, tenant_context
+from app.auth.models import Membership, User
+from app.auth.passwords import verify_password
+from app.auth.schemas import LoginRequest, TokenResponse
+from app.auth.tokens import TOKEN_TTL_MINUTES, issue_access_token
+from app.bookings.models import Booking, BookingSource, BookingStatus
+from app.bookings.service import (
+    BookingConflictError,
+    BookingPermissionError,
+    BookingValidationError,
+    CreateBooking,
+    cancel_booking,
+    create_booking,
+    reschedule_booking,
+)
+from app.branches.models import Branch
+from app.core.database import get_db
+from app.integrations.models import MessengerConnection
+from app.organizations.schemas import OrganizationResponse
+from app.services.models import Service
+from app.services.schemas import ServiceCreate, ServiceUpdate
+from app.employees.models import Employee
+from app.employees.schemas import EmployeeCreate, EmployeeUpdate
+from app.resources.models import Resource
+from app.resources.schemas import ResourceCreate, ResourceUpdate
+from app.tenants.models import Organization
 
 router = APIRouter(prefix="/api/v1")
 
 
-def tenant_context() -> dict:
-    try:
-        return get_tenant()
-    except RuntimeError as exc:
-        raise HTTPException(status_code=401, detail="Tenant context is not initialized") from exc
+class BookingCreateRequest(BaseModel):
+    branch_id: int = Field(gt=0)
+    service_id: int = Field(gt=0)
+    client_id: int = Field(gt=0)
+    employee_id: int | None = Field(default=None, gt=0)
+    resource_id: int | None = Field(default=None, gt=0)
+    starts_at: datetime
 
 
-@router.get("/health")
+class BookingRescheduleRequest(BaseModel):
+    starts_at: datetime
+
+
+class BookingCancelRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class BookingResponse(BaseModel):
+    id: int
+    organization_id: int
+    branch_id: int
+    client_id: int
+    service_id: int
+    employee_id: int | None
+    resource_id: int | None
+    starts_at: datetime
+    ends_at: datetime
+    status: BookingStatus
+    source: BookingSource
+
+    @classmethod
+    def from_model(cls, booking: Booking) -> "BookingResponse":
+        return cls(
+            id=booking.id,
+            organization_id=booking.organization_id,
+            branch_id=booking.branch_id,
+            client_id=booking.client_id,
+            service_id=booking.service_id,
+            employee_id=booking.employee_id,
+            resource_id=booking.resource_id,
+            starts_at=booking.starts_at,
+            ends_at=booking.ends_at,
+            status=booking.status,
+            source=booking.source,
+        )
+
+
+@router.get("/health", tags=["system"])
 async def health() -> dict[str, str]:
     return {"status": "ok", "service": "automax-api"}
 
 
-@router.get("/organizations")
-async def organizations(tenant: dict = Depends(tenant_context)):
-    return {"items": [], "tenant": tenant["organization_id"]}
+@router.post("/auth/login", response_model=TokenResponse, tags=["auth"])
+def login(payload: LoginRequest, session: Session = Depends(get_db)) -> TokenResponse:
+    email = payload.email.strip().lower()
+    user = session.scalar(select(User).where(User.email == email, User.is_active.is_(True)))
+    if user is None or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password", headers={"WWW-Authenticate": "Bearer"})
+    try:
+        token = issue_access_token(user.id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="Authentication is not configured") from exc
+    return TokenResponse(access_token=token, expires_in=TOKEN_TTL_MINUTES * 60)
 
 
-@router.get("/branches")
-async def branches(tenant: dict = Depends(tenant_context)):
-    return {"items": [], "tenant": tenant["organization_id"]}
+@router.get("/auth/me", tags=["auth"])
+def me(user: User = Depends(current_user)) -> dict:
+    return {"id": user.id, "email": user.email}
+
+
+@router.get("/organizations", response_model=list[OrganizationResponse], tags=["organizations"])
+def organizations(
+    user: User = Depends(current_user),
+    session: Session = Depends(get_db),
+) -> list[OrganizationResponse]:
+    rows = session.scalars(
+        select(Organization)
+        .join(Membership, Membership.organization_id == Organization.id)
+        .where(Membership.user_id == user.id, Organization.is_active.is_(True))
+        .distinct()
+        .order_by(Organization.name)
+    ).all()
+    return [OrganizationResponse(
+        id=row.id,
+        name=row.name,
+        description=row.description,
+        phone=row.phone,
+        email=row.email,
+        timezone=row.timezone,
+        is_active=row.is_active,
+    ) for row in rows]
+
+
+@router.get("/branches", tags=["branches"])
+def branches(
+    tenant: dict = Depends(tenant_context),
+    session: Session = Depends(get_db),
+) -> list[dict]:
+    query = select(Branch).where(
+        Branch.organization_id == tenant["organization_id"],
+        Branch.is_active.is_(True),
+    )
+    if tenant["branch_id"] is not None:
+        query = query.where(Branch.id == tenant["branch_id"])
+    rows = session.scalars(query.order_by(Branch.name)).all()
+    return [{
+        "id": row.id,
+        "organization_id": row.organization_id,
+        "name": row.name,
+        "address": row.address,
+        "phone": row.phone,
+        "timezone": row.timezone,
+        "is_active": row.is_active,
+    } for row in rows]
+
+
+@router.get("/overview", tags=["overview"])
+def overview(
+    tenant: dict = Depends(tenant_context),
+    session: Session = Depends(get_db),
+) -> dict:
+    organization = session.get(Organization, tenant["organization_id"])
+    if organization is None:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    branch_timezone = organization.timezone
+    if tenant["branch_id"] is not None:
+        branch = session.get(Branch, tenant["branch_id"])
+        if branch is not None:
+            branch_timezone = branch.timezone
+    try:
+        zone = ZoneInfo(branch_timezone)
+    except (ZoneInfoNotFoundError, TypeError):
+        zone = ZoneInfo("UTC")
+
+    now = datetime.now(timezone.utc)
+    local_now = now.astimezone(zone)
+    day_start = datetime.combine(local_now.date(), time.min, tzinfo=zone).astimezone(timezone.utc)
+    day_end = datetime.combine(local_now.date() + timedelta(days=1), time.min, tzinfo=zone).astimezone(timezone.utc)
+    base_filter = [Booking.organization_id == tenant["organization_id"]]
+    if tenant["branch_id"] is not None:
+        base_filter.append(Booking.branch_id == tenant["branch_id"])
+    counts = session.execute(
+        select(Booking.status, func.count(Booking.id))
+        .where(*base_filter, Booking.starts_at >= day_start, Booking.starts_at < day_end)
+        .group_by(Booking.status)
+    ).all()
+    today = {item.value: count for item, count in counts}
+    upcoming_query = select(Booking).where(
+        *base_filter,
+        Booking.starts_at >= now,
+        Booking.status.in_([BookingStatus.PENDING, BookingStatus.CONFIRMED]),
+    ).order_by(Booking.starts_at).limit(5)
+    upcoming = session.scalars(upcoming_query).all()
+    integrations_query = select(MessengerConnection).where(
+        MessengerConnection.organization_id == tenant["organization_id"],
+        MessengerConnection.is_active.is_(True),
+    )
+    integration_status = [
+        {"provider": connection.provider, "is_active": connection.is_active, "last_event_at": connection.last_event_at}
+        for connection in session.scalars(integrations_query).all()
+    ]
+    return {
+        "date": local_now.date().isoformat(),
+        "timezone": branch_timezone,
+        "bookings_today": sum(today.values()),
+        "confirmed_today": today.get(BookingStatus.CONFIRMED.value, 0),
+        "pending_today": today.get(BookingStatus.PENDING.value, 0),
+        "cancelled_today": today.get(BookingStatus.CANCELLED.value, 0),
+        "upcoming": [BookingResponse.from_model(row).model_dump(mode="json") for row in upcoming],
+        "integrations": integration_status,
+    }
+
+
+@router.get("/services", tags=["services"])
+def list_services(
+    include_archived: bool = False,
+    tenant: dict = Depends(tenant_context),
+    session: Session = Depends(get_db),
+) -> list[dict]:
+    query = select(Service).where(Service.organization_id == tenant["organization_id"])
+    if not include_archived:
+        query = query.where(Service.is_active.is_(True))
+    rows = session.scalars(query.order_by(Service.name)).all()
+    return [{
+        "id": row.id,
+        "category_id": row.category_id,
+        "name": row.name,
+        "description": row.description,
+        "price_type": row.price_type,
+        "price": row.price,
+        "duration_min": row.duration_min,
+        "buffer_before_min": row.buffer_before_min,
+        "buffer_after_min": row.buffer_after_min,
+        "is_active": row.is_active,
+    } for row in rows]
+
+
+@router.post("/services", status_code=status.HTTP_201_CREATED, tags=["services"])
+def create_service(
+    payload: ServiceCreate,
+    actor: dict = Depends(require_role("OWNER", "ADMIN", "MANAGER")),
+    session: Session = Depends(get_db),
+) -> dict:
+    service = Service(
+        organization_id=actor["organization_id"],
+        category_id=payload.category_id,
+        name=payload.name,
+        description=payload.description,
+        price_type=payload.price_type,
+        price=payload.price,
+        duration_min=payload.duration_min,
+        buffer_before_min=payload.buffer_before_min,
+        buffer_after_min=payload.buffer_after_min,
+        is_active=True,
+    )
+    session.add(service)
+    session.commit()
+    session.refresh(service)
+    return {
+        "id": service.id,
+        "category_id": service.category_id,
+        "name": service.name,
+        "description": service.description,
+        "price_type": service.price_type,
+        "price": service.price,
+        "duration_min": service.duration_min,
+        "buffer_before_min": service.buffer_before_min,
+        "buffer_after_min": service.buffer_after_min,
+        "is_active": service.is_active,
+    }
+
+
+@router.patch("/services/{service_id}", tags=["services"])
+def update_service(
+    service_id: int,
+    payload: ServiceUpdate,
+    actor: dict = Depends(require_role("OWNER", "ADMIN", "MANAGER")),
+    session: Session = Depends(get_db),
+) -> dict:
+    service = session.scalar(select(Service).where(
+        Service.id == service_id,
+        Service.organization_id == actor["organization_id"],
+    ))
+    if service is None:
+        raise HTTPException(status_code=404, detail="Service not found")
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(service, field, value)
+    session.commit()
+    session.refresh(service)
+    return {
+        "id": service.id,
+        "category_id": service.category_id,
+        "name": service.name,
+        "description": service.description,
+        "price_type": service.price_type,
+        "price": service.price,
+        "duration_min": service.duration_min,
+        "buffer_before_min": service.buffer_before_min,
+        "buffer_after_min": service.buffer_after_min,
+        "is_active": service.is_active,
+    }
+
+
+@router.get("/employees", tags=["employees"])
+def list_employees(
+    include_archived: bool = False,
+    tenant: dict = Depends(tenant_context),
+    session: Session = Depends(get_db),
+) -> list[dict]:
+    query = select(Employee).where(Employee.organization_id == tenant["organization_id"])
+    if tenant["branch_id"] is not None:
+        query = query.where(Employee.branch_id == tenant["branch_id"])
+    if not include_archived:
+        query = query.where(Employee.is_active.is_(True))
+    rows = session.scalars(query.order_by(Employee.last_name, Employee.first_name)).all()
+    return [{"id": row.id, "branch_id": row.branch_id, "first_name": row.first_name, "last_name": row.last_name, "phone": row.phone, "photo_url": row.photo_url, "is_active": row.is_active} for row in rows]
+
+
+@router.post("/employees", status_code=status.HTTP_201_CREATED, tags=["employees"])
+def create_employee(
+    payload: EmployeeCreate,
+    actor: dict = Depends(require_role("OWNER", "ADMIN", "MANAGER")),
+    session: Session = Depends(get_db),
+) -> dict:
+    branch = session.scalar(select(Branch).where(Branch.id == payload.branch_id, Branch.organization_id == actor["organization_id"], Branch.is_active.is_(True)))
+    if branch is None:
+        raise HTTPException(status_code=404, detail="Branch not found")
+    employee = Employee(organization_id=actor["organization_id"], branch_id=branch.id, first_name=payload.first_name, last_name=payload.last_name, phone=payload.phone, photo_url=payload.photo_url, is_active=True)
+    session.add(employee)
+    session.commit()
+    session.refresh(employee)
+    return {"id": employee.id, "branch_id": employee.branch_id, "first_name": employee.first_name, "last_name": employee.last_name, "phone": employee.phone, "photo_url": employee.photo_url, "is_active": employee.is_active}
+
+
+@router.patch("/employees/{employee_id}", tags=["employees"])
+def update_employee(employee_id: int, payload: EmployeeUpdate, actor: dict = Depends(require_role("OWNER", "ADMIN", "MANAGER")), session: Session = Depends(get_db)) -> dict:
+    employee = session.scalar(select(Employee).where(Employee.id == employee_id, Employee.organization_id == actor["organization_id"]))
+    if employee is None:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    changes = payload.model_dump(exclude_unset=True)
+    if "branch_id" in changes:
+        branch = session.scalar(select(Branch).where(Branch.id == changes["branch_id"], Branch.organization_id == actor["organization_id"]))
+        if branch is None:
+            raise HTTPException(status_code=404, detail="Branch not found")
+    for field, value in changes.items():
+        setattr(employee, field, value)
+    session.commit()
+    session.refresh(employee)
+    return {"id": employee.id, "branch_id": employee.branch_id, "first_name": employee.first_name, "last_name": employee.last_name, "phone": employee.phone, "photo_url": employee.photo_url, "is_active": employee.is_active}
+
+
+@router.get("/resources", tags=["resources"])
+def list_resources(include_archived: bool = False, tenant: dict = Depends(tenant_context), session: Session = Depends(get_db)) -> list[dict]:
+    query = select(Resource).where(Resource.organization_id == tenant["organization_id"])
+    if tenant["branch_id"] is not None:
+        query = query.where(Resource.branch_id == tenant["branch_id"])
+    if not include_archived:
+        query = query.where(Resource.is_active.is_(True))
+    rows = session.scalars(query.order_by(Resource.name)).all()
+    return [{"id": row.id, "branch_id": row.branch_id, "name": row.name, "type": row.type, "description": row.description, "is_active": row.is_active} for row in rows]
+
+
+@router.post("/resources", status_code=status.HTTP_201_CREATED, tags=["resources"])
+def create_resource(payload: ResourceCreate, actor: dict = Depends(require_role("OWNER", "ADMIN", "MANAGER")), session: Session = Depends(get_db)) -> dict:
+    branch = session.scalar(select(Branch).where(Branch.id == payload.branch_id, Branch.organization_id == actor["organization_id"], Branch.is_active.is_(True)))
+    if branch is None:
+        raise HTTPException(status_code=404, detail="Branch not found")
+    resource = Resource(organization_id=actor["organization_id"], branch_id=branch.id, name=payload.name, type=payload.type, description=payload.description, is_active=True)
+    session.add(resource)
+    session.commit()
+    session.refresh(resource)
+    return {"id": resource.id, "branch_id": resource.branch_id, "name": resource.name, "type": resource.type, "description": resource.description, "is_active": resource.is_active}
+
+
+@router.patch("/resources/{resource_id}", tags=["resources"])
+def update_resource(resource_id: int, payload: ResourceUpdate, actor: dict = Depends(require_role("OWNER", "ADMIN", "MANAGER")), session: Session = Depends(get_db)) -> dict:
+    resource = session.scalar(select(Resource).where(Resource.id == resource_id, Resource.organization_id == actor["organization_id"]))
+    if resource is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    changes = payload.model_dump(exclude_unset=True)
+    if "branch_id" in changes:
+        branch = session.scalar(select(Branch).where(Branch.id == changes["branch_id"], Branch.organization_id == actor["organization_id"]))
+        if branch is None:
+            raise HTTPException(status_code=404, detail="Branch not found")
+    for field, value in changes.items():
+        setattr(resource, field, value)
+    session.commit()
+    session.refresh(resource)
+    return {"id": resource.id, "branch_id": resource.branch_id, "name": resource.name, "type": resource.type, "description": resource.description, "is_active": resource.is_active}
+
+
+@router.post("/bookings", response_model=BookingResponse, status_code=status.HTTP_201_CREATED, tags=["bookings"])
+def create_booking_endpoint(
+    payload: BookingCreateRequest,
+    tenant: dict = Depends(tenant_context),
+    session: Session = Depends(get_db),
+) -> BookingResponse:
+    if tenant["branch_id"] is not None and payload.branch_id != tenant["branch_id"]:
+        raise HTTPException(status_code=403, detail="Booking branch is outside the authenticated scope")
+    command = CreateBooking(
+        branch_id=payload.branch_id,
+        service_id=payload.service_id,
+        client_id=payload.client_id,
+        employee_id=payload.employee_id,
+        resource_id=payload.resource_id,
+        starts_at=payload.starts_at,
+        source=BookingSource.ADMIN,
+    )
+    try:
+        return BookingResponse.from_model(create_booking(session, command, authenticated_tenant=tenant))
+    except BookingConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except BookingPermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except BookingValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/bookings", response_model=list[BookingResponse], tags=["bookings"])
+def list_bookings(
+    status_filter: BookingStatus | None = Query(default=None, alias="status"),
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+    branch_id: int | None = Query(default=None, gt=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    tenant: dict = Depends(tenant_context),
+    session: Session = Depends(get_db),
+) -> list[BookingResponse]:
+    query = select(Booking).where(Booking.organization_id == tenant["organization_id"])
+    effective_branch = tenant["branch_id"]
+    if effective_branch is not None:
+        if branch_id is not None and branch_id != effective_branch:
+            raise HTTPException(status_code=403, detail="Branch is outside the authenticated scope")
+        query = query.where(Booking.branch_id == effective_branch)
+    elif branch_id is not None:
+        member = session.scalar(select(Membership.id).where(
+            Membership.user_id == tenant["user_id"],
+            Membership.organization_id == tenant["organization_id"],
+            (Membership.branch_id.is_(None)) | (Membership.branch_id == branch_id),
+        ).limit(1))
+        if member is None:
+            raise HTTPException(status_code=403, detail="Branch is outside the authenticated scope")
+        query = query.where(Booking.branch_id == branch_id)
+    if status_filter is not None:
+        query = query.where(Booking.status == status_filter)
+    if date_from is not None:
+        query = query.where(Booking.starts_at >= date_from)
+    if date_to is not None:
+        query = query.where(Booking.starts_at < date_to)
+    rows = session.scalars(query.order_by(Booking.starts_at).limit(limit).offset(offset)).all()
+    return [BookingResponse.from_model(row) for row in rows]
+
+
+@router.post("/bookings/{booking_id}/reschedule", response_model=BookingResponse, tags=["bookings"])
+def reschedule_booking_endpoint(
+    booking_id: int,
+    payload: BookingRescheduleRequest,
+    tenant: dict = Depends(tenant_context),
+    session: Session = Depends(get_db),
+) -> BookingResponse:
+    try:
+        booking = reschedule_booking(
+            session,
+            booking_id=booking_id,
+            starts_at=payload.starts_at,
+            authenticated_tenant=tenant,
+        )
+        return BookingResponse.from_model(booking)
+    except BookingConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except BookingPermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except BookingValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/bookings/{booking_id}/cancel", response_model=BookingResponse, tags=["bookings"])
+def cancel_booking_endpoint(
+    booking_id: int,
+    payload: BookingCancelRequest,
+    tenant: dict = Depends(tenant_context),
+    session: Session = Depends(get_db),
+) -> BookingResponse:
+    try:
+        booking = cancel_booking(
+            session,
+            booking_id=booking_id,
+            reason=payload.reason,
+            authenticated_tenant=tenant,
+        )
+        return BookingResponse.from_model(booking)
+    except BookingPermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
