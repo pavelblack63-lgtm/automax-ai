@@ -24,9 +24,9 @@ from app.bookings.service import (
 from app.branches.models import Branch
 from app.core.database import get_db
 from app.integrations.models import MessengerConnection
-from app.integrations.secrets import encrypt_secret
+from app.integrations.secrets import decrypt_secret, encrypt_secret
 from app.integrations.booking_bridge import ChannelBookingService
-from app.integrations.webhook import WebhookReplayError, process_webhook_event, verify_hmac_sha256
+from app.integrations.webhook import WebhookReplayError, process_webhook_event
 from app.organizations.schemas import OrganizationResponse
 from app.clients.models import Client, ClientIdentity
 from app.services.models import Service
@@ -122,16 +122,28 @@ def channel_client_bookings(
 async def telegram_webhook(
     request: Request,
     x_telegram_bot_api_secret_token: str | None = Header(default=None, alias="X-Telegram-Bot-Api-Secret-Token"),
-    organization_id: int = Header(..., alias="X-Organization-ID"),
     session: Session = Depends(get_db),
 ):
-    connection = session.scalar(select(MessengerConnection).where(
-        MessengerConnection.organization_id == organization_id,
+    connections = session.scalars(select(MessengerConnection).where(
         MessengerConnection.provider == "TELEGRAM",
         MessengerConnection.is_active.is_(True),
-    ))
+    ).order_by(MessengerConnection.id)).all()
+
+    connection = None
+    provided = str(x_telegram_bot_api_secret_token or "")
+    for candidate in connections:
+        if not candidate.webhook_secret_enc:
+            continue
+        try:
+            secret = decrypt_secret(candidate.webhook_secret_enc)
+        except RuntimeError:
+            continue
+        if hmac.compare_digest(secret, provided):
+            connection = candidate
+            break
+
     if connection is None:
-        raise HTTPException(status_code=404, detail="Telegram connection not configured")
+        raise HTTPException(status_code=403, detail="Invalid or unknown Telegram webhook secret")
 
     raw = await _raw_request_body(request)
     payload = await request.json()
@@ -139,48 +151,27 @@ async def telegram_webhook(
     if not event_id:
         raise HTTPException(status_code=400, detail="Telegram update_id is required")
 
-    telegram_secret = getattr(connection, "webhook_secret", None)
-    if not telegram_secret or not hmac.compare_digest(str(telegram_secret), str(x_telegram_bot_api_secret_token or "")):
-        raise HTTPException(status_code=403, detail="Invalid Telegram webhook secret")
-
     try:
-        process_webhook_event(session, organization_id=organization_id, provider="TELEGRAM", event_id=event_id, raw_body=raw)
+        process_webhook_event(
+            session,
+            organization_id=connection.organization_id,
+            provider="TELEGRAM",
+            event_id=event_id,
+            raw_body=raw,
+        )
     except WebhookReplayError:
         return {"status": "duplicate", "processed": False}
     return {"status": "accepted", "processed": True}
 
 
 @router.post("/integrations/max/webhook", tags=["integrations"])
-async def max_webhook(
+async def max_webhook_placeholder(
     request: Request,
-    x_max_signature: str | None = Header(default=None, alias="X-Max-Signature"),
-    organization_id: int = Header(..., alias="X-Organization-ID"),
-    session: Session = Depends(get_db),
-):
-    connection = session.scalar(select(MessengerConnection).where(
-        MessengerConnection.organization_id == organization_id,
-        MessengerConnection.provider == "MAX",
-        MessengerConnection.is_active.is_(True),
-    ))
-    if connection is None:
-        raise HTTPException(status_code=404, detail="MAX connection not configured")
-
-    raw = await _raw_request_body(request)
-    secret = getattr(connection, "webhook_secret", None)
-    if not secret:
-        raise HTTPException(status_code=503, detail="MAX webhook secret is not configured")
-    if not verify_hmac_sha256(str(secret), raw, x_max_signature):
-        raise HTTPException(status_code=403, detail="Invalid MAX webhook signature")
-
-    payload = await request.json()
-    event_id = str(payload.get("update_id") or payload.get("marker") or payload.get("event_id") or "")
-    if not event_id:
-        raise HTTPException(status_code=400, detail="MAX event identifier is required")
-    try:
-        process_webhook_event(session, organization_id=organization_id, provider="MAX", event_id=event_id, raw_body=raw)
-    except WebhookReplayError:
-        return {"status": "duplicate", "processed": False}
-    return {"status": "accepted", "processed": True}
+) -> dict:
+    raise HTTPException(
+        status_code=501,
+        detail="MAX webhook integration is pending verification against the current official API documentation",
+    )
 
 
 @router.get("/health", tags=["system"])

@@ -74,6 +74,13 @@
 - PostgreSQL concurrency test выполняется при TEST_POSTGRES_URL; локально skip.
 - Полный набор тестов: 74 passed, 1 skipped.
 
+## 2026-12-18 — Повторный аудит
+- Создан `docs/AUDIT_REPORT.md` с действительными открытыми блокерами.
+- Telegram webhook больше не принимает произвольный organization header; tenant определяется по совпадающему server-side webhook secret.
+- MAX webhook честно отвечает 501 до актуальной official API проверки.
+- Добавлен rate limiter и security headers.
+- Повторный full suite на PostgreSQL: 76 passed.
+
 ## 2026-12-18 — PostgreSQL/VPS выполнение
 - Установлен PostgreSQL 18 локально на Ubuntu.
 - Созданы test БД и пользователь, Alembic миграции 0001-0008 выполнены на PostgreSQL.
