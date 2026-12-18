@@ -53,6 +53,20 @@
 - Добавлен reminder scheduler для окон 24/3/1 часа с ±5 минут и дедупликацией Outbox payload.
 - Scheduler объединён с delivery worker в один проход.
 - Полный набор тестов: 69 passed.
-## Следующий шаг
-- Подключить Telegram/MAX адаптеры к общему DB-backed Booking Engine через реальный API и обработку ошибок.
-- Реализовать оставшиеся CRUD разделы, интеграционные карточки и финальный Docker/E2E smoke.
+## 2026-12-18 — Шаг 15–16
+- Добавлен RBAC CRUD пользователей, membership и branch create/update.
+- Добавлены integration configure/activate/deactivate endpoints с Fernet secret.
+- Добавлен GET `/availability` с timezone филиала, графиком сотрудника/поста и конфликтами записей.
+- Frontend разделы Записи/Календарь/Услуги/Сотрудники/Филиалы/Посты/Пользователи/Интеграции подключены к реальным API клиентам.
+- Полный набор тестов: 72 passed.
+
+## 2026-12-18 — Шаг 17
+- Добавлен scheduler Compose-сервис для Outbox/reminders.
+- Добавлен backup Compose-сервис с daily loop и отдельным volume для dump-файлов.
+- Добавлен PostgreSQL-concurrency test marker; он корректно skips when TEST_POSTGRES_URL absent.
+- Полный suite: 73 passed, 1 skipped.
+
+## Остальные блокеры
+- Реальные Telegram/MAX сценарии требуют credentials, official API verification и production webhook settings.
+- Нужны реальный PostgreSQL concurrency test и backup/restore на VPS.
+- Требуется финальный календарь/E2E frontend и удаление оставшихся неработающих разделов.

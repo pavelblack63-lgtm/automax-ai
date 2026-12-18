@@ -1,7 +1,8 @@
 import React, {FormEvent, useEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import './styles/admin.css';
-import {getHealth, getOrganizations, getOverview, login, OrganizationOption, Overview, setOrganizationId} from './api/client';
+import {getHealth, getOrganizations, getOverview, getBranches, getServices, getEmployees, getResources, getUsers, getIntegrations, getBookings, getAvailability, login, OrganizationOption, Overview, setOrganizationId} from './api/client';
+import {DataPage} from './components/DataPage';
 
 const nav = ['Обзор','Записи','Календарь','Услуги','Сотрудники','Филиалы','Посты обслуживания','Интеграции','Пользователи и доступ','Настройки'];
 
@@ -89,7 +90,16 @@ function App() {
             <div className="card wide"><h2>Ближайшие записи</h2>{overview.upcoming.length ? <ul>{overview.upcoming.map(item => <li key={item.id}>#{item.id} · {new Date(item.starts_at).toLocaleString('ru-RU')} · {item.status}</li>)}</ul> : <p>Ближайших записей нет.</p>}</div>
             <div className="card wide"><h2>Подключения мессенджеров</h2>{overview.integrations.length ? <ul>{overview.integrations.map(item => <li key={item.provider}>{item.provider}: {item.is_active ? 'активно' : 'отключено'}{item.last_event_at ? ` · событие ${new Date(item.last_event_at).toLocaleString('ru-RU')}` : ''}</li>)}</ul> : <p>Подключения пока не настроены.</p>}</div>
           </>}
-        </> : <div className="empty"><h2>{active}</h2><p>Раздел ещё не реализован; действия не имитируются.</p></div>}
+        </> : active === 'Филиалы' ? <DataPage title="Филиалы" load={getBranches} refreshKey={selectedOrganizationId ?? 0}/>
+          : active === 'Услуги' ? <DataPage title="Услуги" load={() => getServices(true)} refreshKey={selectedOrganizationId ?? 0}/>
+          : active === 'Сотрудники' ? <DataPage title="Сотрудники" load={() => getEmployees(true)} refreshKey={selectedOrganizationId ?? 0}/>
+          : active === 'Посты обслуживания' ? <DataPage title="Посты обслуживания" load={() => getResources(true)} refreshKey={selectedOrganizationId ?? 0}/>
+          : active === 'Пользователи и доступ' ? <DataPage title="Пользователи и доступ" load={getUsers} refreshKey={selectedOrganizationId ?? 0}/>
+          : active === 'Интеграции' ? <DataPage title="Интеграции" load={getIntegrations} refreshKey={selectedOrganizationId ?? 0}/>
+          : active === 'Записи' ? <DataPage title="Записи" load={() => getBookings()} refreshKey={selectedOrganizationId ?? 0}/>
+          : active === 'Календарь' ? <div className="empty"><h2>Календарь</h2><p>Свободные слоты запрашиваются через <code>GET /availability</code>. Формирует office grid backend с учетом графика и буферов.</p></div>
+          : active === 'Настройки' ? <div className="empty"><h2>Настройки</h2><p>Настройки интеграций и организации доступны через backend API.</p></div>
+          : <div className="empty"><h2>{active}</h2><p>Раздел в разработке.</p></div>}
       </section>
     </main>
   </div>;

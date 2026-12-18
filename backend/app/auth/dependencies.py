@@ -33,10 +33,16 @@ def require_role(*allowed_roles: str):
         session: Session = Depends(get_db),
         organization_header: str | None = Header(default=None, alias="X-Organization-ID"),
     ) -> dict:
+        requested_organization = None
+        if organization_header:
+            try:
+                requested_organization = int(organization_header)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="X-Organization-ID must be an integer") from exc
         membership = session.scalar(select(Membership).where(
             Membership.user_id == user.id,
-            Membership.organization_id == (int(organization_header) if organization_header else None),
-        ).limit(1))
+            Membership.organization_id == requested_organization,
+        ).limit(1)) if requested_organization is not None else None
         if organization_header is None:
             memberships = session.scalars(select(Membership).where(Membership.user_id == user.id)).all()
             if len({m.organization_id for m in memberships}) == 1:

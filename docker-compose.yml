@@ -32,6 +32,37 @@ services:
       retries: 5
     command: ["/bin/sh", "-c", "alembic -c alembic.ini upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
 
+  backup:
+    image: postgres:16-alpine
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-automax}
+      POSTGRES_USER: ${POSTGRES_USER:-automax}
+      BACKUP_DIR: /backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - backup_data:/backups
+      - ./deploy/scripts:/scripts:ro
+    restart: unless-stopped
+    command: ["/bin/sh", "-c", "sh /scripts/backup-loop.sh"]
+
+  scheduler:
+    build:
+      context: ./backend
+    env_file:
+      - .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    restart: unless-stopped
+    command: ["python", "-m", "app.notifications.scheduler_forever"]
+
   frontend:
     build:
       context: ./frontend

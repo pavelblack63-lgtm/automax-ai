@@ -52,3 +52,8 @@ button.primary:disabled { opacity: .6; cursor: wait; }
   .content { grid-template-columns: 1fr; padding: 16px; }
   header { padding: 0 16px; }
 }
+
+.data-list { grid-column: 1 / -1; background: #11182a; border: 1px solid #23304a; border-radius: 14px; padding: 20px; overflow-x: auto; }
+.data-list table { width: 100%; border-collapse: collapse; }
+.data-list th, .data-list td { text-align: left; border-bottom: 1px solid #23304a; padding: 10px; color: #bdc8da; }
+.data-list th { color: #e7edf7; font-size: 13px; }
