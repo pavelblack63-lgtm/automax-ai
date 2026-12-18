@@ -1,3 +1,5 @@
+import hmac
+import json
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -25,7 +27,6 @@ from app.branches.models import Branch
 from app.core.database import get_db
 from app.integrations.models import MessengerConnection
 from app.integrations.secrets import decrypt_secret, encrypt_secret
-from app.integrations.booking_bridge import ChannelBookingService
 from app.integrations.webhook import WebhookReplayError, process_webhook_event
 from app.organizations.schemas import OrganizationResponse
 from app.clients.models import Client, ClientIdentity
@@ -93,13 +94,40 @@ async def _raw_request_body(request: Request) -> bytes:
     return await request.body()
 
 
+def _has_branch_membership(tenant: dict, branch_id):
+    return select(Membership.id).where(
+        Membership.user_id == tenant["user_id"],
+        Membership.organization_id == tenant["organization_id"],
+        (Membership.branch_id.is_(None)) | (Membership.branch_id == branch_id),
+    ).exists()
+
+
+def _booking_scope(tenant: dict):
+    filters = [
+        Booking.organization_id == tenant["organization_id"],
+        _has_branch_membership(tenant, Booking.branch_id),
+    ]
+    if tenant["branch_id"] is not None:
+        filters.append(Booking.branch_id == tenant["branch_id"])
+    return filters
+
+
+def _check_booking_branch(session: Session, tenant: dict, branch_id: int) -> None:
+    if (
+        tenant["branch_id"] not in (None, branch_id)
+        or not session.scalar(select(_has_branch_membership(tenant, branch_id)))
+    ):
+        raise HTTPException(status_code=403, detail="Branch is outside the authenticated scope")
+
+
 @router.get("/channel/{channel}/clients/{external_id}/bookings", tags=["channel-bookings"])
 def channel_client_bookings(
     channel: str,
     external_id: str,
-    organization_id: int = Header(..., alias="X-Organization-ID"),
+    tenant: dict = Depends(tenant_context),
     session: Session = Depends(get_db),
 ) -> list[BookingResponse]:
+    organization_id = tenant["organization_id"]
     provider = channel.upper()
     if provider not in {"TELEGRAM", "MAX"}:
         raise HTTPException(status_code=422, detail="Channel must be TELEGRAM or MAX")
@@ -110,11 +138,12 @@ def channel_client_bookings(
     ).limit(1))
     if identity is None:
         raise HTTPException(status_code=404, detail="Client identity not found")
-    rows = session.scalars(select(Booking).where(
-        Booking.organization_id == organization_id,
+    query = select(Booking).where(
+        *_booking_scope(tenant),
         Booking.client_id == identity.client_id,
         Booking.status.in_([BookingStatus.PENDING, BookingStatus.CONFIRMED]),
-    ).order_by(Booking.starts_at)).all()
+    )
+    rows = session.scalars(query.order_by(Booking.starts_at)).all()
     return [BookingResponse.from_model(row) for row in rows]
 
 
@@ -129,39 +158,45 @@ async def telegram_webhook(
         MessengerConnection.is_active.is_(True),
     ).order_by(MessengerConnection.id)).all()
 
-    connection = None
-    provided = str(x_telegram_bot_api_secret_token or "")
+    provided = (x_telegram_bot_api_secret_token or "").encode("utf-8")
+    matches = []
     for candidate in connections:
         if not candidate.webhook_secret_enc:
             continue
         try:
-            secret = decrypt_secret(candidate.webhook_secret_enc)
+            secret = decrypt_secret(candidate.webhook_secret_enc).encode("utf-8")
         except RuntimeError:
             continue
-        if hmac.compare_digest(secret, provided):
-            connection = candidate
-            break
+        if secret and provided and hmac.compare_digest(secret, provided):
+            matches.append(candidate)
 
-    if connection is None:
-        raise HTTPException(status_code=403, detail="Invalid or unknown Telegram webhook secret")
+    # A shared webhook secret cannot identify one organization unambiguously.
+    if len(matches) != 1:
+        raise HTTPException(status_code=403, detail="Invalid or ambiguous Telegram webhook secret")
+    connection = matches[0]
 
     raw = await _raw_request_body(request)
-    payload = await request.json()
-    event_id = str(payload.get("update_id", ""))
-    if not event_id:
-        raise HTTPException(status_code=400, detail="Telegram update_id is required")
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid Telegram update JSON") from exc
+    update_id = payload.get("update_id") if isinstance(payload, dict) else None
+    if type(update_id) is not int or update_id < 0:
+        raise HTTPException(status_code=400, detail="Invalid Telegram update_id")
 
     try:
         process_webhook_event(
             session,
             organization_id=connection.organization_id,
             provider="TELEGRAM",
-            event_id=event_id,
+            event_id=str(update_id),
             raw_body=raw,
         )
     except WebhookReplayError:
         return {"status": "duplicate", "processed": False}
-    return {"status": "accepted", "processed": True}
+    connection.last_event_at = datetime.now(timezone.utc)
+    # A receipt is not a completed booking action; no dispatcher runs here.
+    return {"status": "accepted", "processed": False}
 
 
 @router.post("/integrations/max/webhook", tags=["integrations"])
@@ -500,9 +535,7 @@ def overview(
     local_now = now.astimezone(zone)
     day_start = datetime.combine(local_now.date(), time.min, tzinfo=zone).astimezone(timezone.utc)
     day_end = datetime.combine(local_now.date() + timedelta(days=1), time.min, tzinfo=zone).astimezone(timezone.utc)
-    base_filter = [Booking.organization_id == tenant["organization_id"]]
-    if tenant["branch_id"] is not None:
-        base_filter.append(Booking.branch_id == tenant["branch_id"])
+    base_filter = _booking_scope(tenant)
     counts = session.execute(
         select(Booking.status, func.count(Booking.id))
         .where(*base_filter, Booking.starts_at >= day_start, Booking.starts_at < day_end)
@@ -727,8 +760,7 @@ def availability(
     branch = session.scalar(select(Branch).where(Branch.id == branch_id, Branch.organization_id == tenant["organization_id"], Branch.is_active.is_(True)))
     if branch is None:
         raise HTTPException(status_code=404, detail="Branch not found")
-    if tenant["branch_id"] is not None and tenant["branch_id"] != branch_id:
-        raise HTTPException(status_code=403, detail="Branch is outside the authenticated scope")
+    _check_booking_branch(session, tenant, branch_id)
     service = session.scalar(select(Service).where(Service.id == service_id, Service.organization_id == tenant["organization_id"], Service.is_active.is_(True)))
     if service is None:
         raise HTTPException(status_code=404, detail="Service not found")
@@ -792,8 +824,7 @@ def calendar(
     branch = session.scalar(select(Branch).where(Branch.id == branch_id, Branch.organization_id == tenant["organization_id"]))
     if branch is None:
         raise HTTPException(status_code=404, detail="Branch not found")
-    if tenant["branch_id"] is not None and tenant["branch_id"] != branch_id:
-        raise HTTPException(status_code=403, detail="Branch is outside the authenticated scope")
+    _check_booking_branch(session, tenant, branch_id)
     if date_to <= date_from:
         raise HTTPException(status_code=422, detail="date_to must be after date_from")
 
@@ -813,7 +844,7 @@ def calendar(
 
     slots: list[str] = []
     if service_id is not None:
-        availability = availability(
+        availability_result = availability(
             branch_id=branch_id,
             service_id=service_id,
             employee_id=employee_id,
@@ -823,7 +854,7 @@ def calendar(
             tenant=tenant,
             session=session,
         )
-        slots = availability["slots"]
+        slots = availability_result["slots"]
 
     return {
         "timezone": branch.timezone,
@@ -875,20 +906,9 @@ def list_bookings(
     tenant: dict = Depends(tenant_context),
     session: Session = Depends(get_db),
 ) -> list[BookingResponse]:
-    query = select(Booking).where(Booking.organization_id == tenant["organization_id"])
-    effective_branch = tenant["branch_id"]
-    if effective_branch is not None:
-        if branch_id is not None and branch_id != effective_branch:
-            raise HTTPException(status_code=403, detail="Branch is outside the authenticated scope")
-        query = query.where(Booking.branch_id == effective_branch)
-    elif branch_id is not None:
-        member = session.scalar(select(Membership.id).where(
-            Membership.user_id == tenant["user_id"],
-            Membership.organization_id == tenant["organization_id"],
-            (Membership.branch_id.is_(None)) | (Membership.branch_id == branch_id),
-        ).limit(1))
-        if member is None:
-            raise HTTPException(status_code=403, detail="Branch is outside the authenticated scope")
+    query = select(Booking).where(*_booking_scope(tenant))
+    if branch_id is not None:
+        _check_booking_branch(session, tenant, branch_id)
         query = query.where(Booking.branch_id == branch_id)
     if service_id is not None:
         query = query.where(Booking.service_id == service_id)

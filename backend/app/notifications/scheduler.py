@@ -2,17 +2,15 @@
 from time import sleep
 
 from app.core.database import SessionLocal
-from app.notifications.worker import process_pending
+from app.notifications.worker import OutboxTransportUnavailable, process_pending
 from app.notifications.reminders import process_reminders
 
 
 def sender(row) -> None:
-    """Transport hook. Connect Telegram/MAX adapters here after credentials exist.
-
-    The row is kept in PENDING/RETRY until the real adapter reports success.
-    """
+    """Do not acknowledge notifications before a real transport is wired."""
     if row.channel not in {"TELEGRAM", "MAX", "ADMIN"}:
         raise ValueError("Unknown delivery channel")
+    raise OutboxTransportUnavailable("Delivery transport is not configured")
 
 
 def main_once() -> dict:

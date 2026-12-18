@@ -15,6 +15,10 @@ class OutboxSendError(Exception):
     pass
 
 
+class OutboxTransportUnavailable(OutboxSendError):
+    """No transport is configured, so no delivery was attempted."""
+
+
 def next_attempt(attempts: int) -> datetime:
     base_seconds = 30 * (2 ** max(0, attempts - 1))
     jitter_seconds = random.randint(0, 15)
@@ -49,6 +53,12 @@ def process_pending(session: Session, sender) -> dict:
             row.last_error = None
             row.next_attempt_at = None
             delivered += 1
+        except OutboxTransportUnavailable as exc:
+            row.attempts -= 1
+            row.status = "RETRY"
+            row.next_attempt_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+            row.last_error = str(exc)
+            failed += 1
         except Exception as exc:
             if row.attempts >= MAX_ATTEMPTS:
                 row.status = "FAILED"
