@@ -1,7 +1,7 @@
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -24,6 +24,7 @@ from app.bookings.service import (
 from app.branches.models import Branch
 from app.core.database import get_db
 from app.integrations.models import MessengerConnection
+from app.integrations.webhook import WebhookReplayError, process_webhook_event, verify_hmac_sha256
 from app.organizations.schemas import OrganizationResponse
 from app.services.models import Service
 from app.services.schemas import ServiceCreate, ServiceUpdate
@@ -83,6 +84,75 @@ class BookingResponse(BaseModel):
         )
 
 
+async def _raw_request_body(request: Request) -> bytes:
+    return await request.body()
+
+
+@router.post("/integrations/telegram/webhook", tags=["integrations"])
+async def telegram_webhook(
+    request: Request,
+    x_telegram_bot_api_secret_token: str | None = Header(default=None, alias="X-Telegram-Bot-Api-Secret-Token"),
+    organization_id: int = Header(..., alias="X-Organization-ID"),
+    session: Session = Depends(get_db),
+):
+    connection = session.scalar(select(MessengerConnection).where(
+        MessengerConnection.organization_id == organization_id,
+        MessengerConnection.provider == "TELEGRAM",
+        MessengerConnection.is_active.is_(True),
+    ))
+    if connection is None:
+        raise HTTPException(status_code=404, detail="Telegram connection not configured")
+
+    raw = await _raw_request_body(request)
+    payload = await request.json()
+    event_id = str(payload.get("update_id", ""))
+    if not event_id:
+        raise HTTPException(status_code=400, detail="Telegram update_id is required")
+
+    telegram_secret = getattr(connection, "webhook_secret", None)
+    if not telegram_secret or not hmac.compare_digest(str(telegram_secret), str(x_telegram_bot_api_secret_token or "")):
+        raise HTTPException(status_code=403, detail="Invalid Telegram webhook secret")
+
+    try:
+        process_webhook_event(session, organization_id=organization_id, provider="TELEGRAM", event_id=event_id, raw_body=raw)
+    except WebhookReplayError:
+        return {"status": "duplicate", "processed": False}
+    return {"status": "accepted", "processed": True}
+
+
+@router.post("/integrations/max/webhook", tags=["integrations"])
+async def max_webhook(
+    request: Request,
+    x_max_signature: str | None = Header(default=None, alias="X-Max-Signature"),
+    organization_id: int = Header(..., alias="X-Organization-ID"),
+    session: Session = Depends(get_db),
+):
+    connection = session.scalar(select(MessengerConnection).where(
+        MessengerConnection.organization_id == organization_id,
+        MessengerConnection.provider == "MAX",
+        MessengerConnection.is_active.is_(True),
+    ))
+    if connection is None:
+        raise HTTPException(status_code=404, detail="MAX connection not configured")
+
+    raw = await _raw_request_body(request)
+    secret = getattr(connection, "webhook_secret", None)
+    if not secret:
+        raise HTTPException(status_code=503, detail="MAX webhook secret is not configured")
+    if not verify_hmac_sha256(str(secret), raw, x_max_signature):
+        raise HTTPException(status_code=403, detail="Invalid MAX webhook signature")
+
+    payload = await request.json()
+    event_id = str(payload.get("update_id") or payload.get("marker") or payload.get("event_id") or "")
+    if not event_id:
+        raise HTTPException(status_code=400, detail="MAX event identifier is required")
+    try:
+        process_webhook_event(session, organization_id=organization_id, provider="MAX", event_id=event_id, raw_body=raw)
+    except WebhookReplayError:
+        return {"status": "duplicate", "processed": False}
+    return {"status": "accepted", "processed": True}
+
+
 @router.get("/health", tags=["system"])
 async def health() -> dict[str, str]:
     return {"status": "ok", "service": "automax-api"}
@@ -104,6 +174,25 @@ def login(payload: LoginRequest, session: Session = Depends(get_db)) -> TokenRes
 @router.get("/auth/me", tags=["auth"])
 def me(user: User = Depends(current_user)) -> dict:
     return {"id": user.id, "email": user.email}
+
+
+@router.get("/integrations/status", tags=["integrations"])
+def integration_status(
+    tenant: dict = Depends(tenant_context),
+    session: Session = Depends(get_db),
+) -> list[dict]:
+    rows = session.scalars(select(MessengerConnection).where(
+        MessengerConnection.organization_id == tenant["organization_id"],
+    ).order_by(MessengerConnection.provider)).all()
+    return [{
+        "id": row.id,
+        "provider": row.provider,
+        "branch_id": row.branch_id,
+        "is_active": row.is_active,
+        "webhook_url": row.webhook_url,
+        "last_event_at": row.last_event_at,
+        "last_error": row.last_error,
+    } for row in rows]
 
 
 @router.get("/organizations", response_model=list[OrganizationResponse], tags=["organizations"])

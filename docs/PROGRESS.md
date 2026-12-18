@@ -44,6 +44,15 @@
 - Чистая Alembic-миграция прошла до `0008 (head)`.
 - Полный набор тестов после всех изменений: 64 passed.
 
+## 2026-12-18 — Шаг 13–14
+- Добавлен HMAC webhook helper и Fernet-шифрование messenger secrets.
+- Добавлен `GET /api/v1/integrations/status` без раскрытия токенов/секретов.
+- Telegram webhook использует официальный secret-token header; replay защищён уникальными event_id.
+- MAX webhook не реализован как заявленная функция до проверки актуальной официальной документации.
+- Integration secret/webhook тесты прошли.
+- Добавлен reminder scheduler для окон 24/3/1 часа с ±5 минут и дедупликацией Outbox payload.
+- Scheduler объединён с delivery worker в один проход.
+- Полный набор тестов: 69 passed.
 ## Следующий шаг
-- Подключить Telegram/MAX адаптеры к общему core через реальный API и исключить фиктивный frontend-контент.
+- Подключить Telegram/MAX адаптеры к общему DB-backed Booking Engine через реальный API и обработку ошибок.
 - Реализовать оставшиеся CRUD разделы, интеграционные карточки и финальный Docker/E2E smoke.

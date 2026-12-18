@@ -3,6 +3,7 @@ from time import sleep
 
 from app.core.database import SessionLocal
 from app.notifications.worker import process_pending
+from app.notifications.reminders import process_reminders
 
 
 def sender(row) -> None:
@@ -17,7 +18,9 @@ def sender(row) -> None:
 def main_once() -> dict:
     session = SessionLocal()
     try:
-        return process_pending(session, sender)
+        reminder_result = process_reminders(session)
+        delivery_result = process_pending(session, sender)
+        return {**reminder_result, **delivery_result}
     finally:
         session.close()
 

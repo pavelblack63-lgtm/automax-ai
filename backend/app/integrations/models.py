@@ -13,6 +13,7 @@ class MessengerConnection(Base):
     branch_id: Mapped[int | None] = mapped_column(ForeignKey("branches.id", ondelete="CASCADE"), index=True)
     provider: Mapped[str] = mapped_column(String(30), nullable=False)
     token_enc: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    webhook_secret_enc: Mapped[bytes | None] = mapped_column(LargeBinary)
     webhook_url: Mapped[str | None] = mapped_column(String(500))
     is_active: Mapped[bool] = mapped_column(Boolean, default=False)
     last_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
