@@ -74,6 +74,13 @@
 - PostgreSQL concurrency test выполняется при TEST_POSTGRES_URL; локально skip.
 - Полный набор тестов: 74 passed, 1 skipped.
 
+## 2026-12-18 — Полный календарь
+- Добавлен backend `/api/v1/calendar` с филиалом, фильтрами и свободными слотами.
+- Добавлен frontend календарь: month/week/day modes, filters по филиалу/услуге/сотруднику/посту.
+- Исправлен синтаксис FastAPI calendar params и восстановлена production frontend build.
+- React/TypeScript/Vite build проходит успешно.
+- Full suite: 77 passed на PostgreSQL.
+
 ## 2026-12-18 — Повторный аудит
 - Создан `docs/AUDIT_REPORT.md` с действительными открытыми блокерами.
 - Telegram webhook больше не принимает произвольный organization header; tenant определяется по совпадающему server-side webhook secret.

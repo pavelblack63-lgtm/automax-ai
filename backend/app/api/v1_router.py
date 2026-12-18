@@ -778,6 +778,62 @@ def availability(
     return {"branch_id": branch_id, "service_id": service_id, "timezone": branch.timezone, "slots": slots}
 
 
+@router.get("/calendar", tags=["calendar"])
+def calendar(
+    branch_id: int = Query(gt=0),
+    date_from: datetime = Query(...),
+    date_to: datetime = Query(...),
+    service_id: int | None = Query(default=None, gt=0),
+    employee_id: int | None = Query(default=None, gt=0),
+    resource_id: int | None = Query(default=None, gt=0),
+    tenant: dict = Depends(tenant_context),
+    session: Session = Depends(get_db),
+) -> dict:
+    branch = session.scalar(select(Branch).where(Branch.id == branch_id, Branch.organization_id == tenant["organization_id"]))
+    if branch is None:
+        raise HTTPException(status_code=404, detail="Branch not found")
+    if tenant["branch_id"] is not None and tenant["branch_id"] != branch_id:
+        raise HTTPException(status_code=403, detail="Branch is outside the authenticated scope")
+    if date_to <= date_from:
+        raise HTTPException(status_code=422, detail="date_to must be after date_from")
+
+    query = select(Booking).where(
+        Booking.organization_id == tenant["organization_id"],
+        Booking.branch_id == branch_id,
+        Booking.starts_at >= date_from,
+        Booking.starts_at < date_to,
+    )
+    if service_id is not None:
+        query = query.where(Booking.service_id == service_id)
+    if employee_id is not None:
+        query = query.where(Booking.employee_id == employee_id)
+    if resource_id is not None:
+        query = query.where(Booking.resource_id == resource_id)
+    rows = session.scalars(query.order_by(Booking.starts_at)).all()
+
+    slots: list[str] = []
+    if service_id is not None:
+        availability = availability(
+            branch_id=branch_id,
+            service_id=service_id,
+            employee_id=employee_id,
+            resource_id=resource_id,
+            date_from=date_from,
+            date_to=date_to,
+            tenant=tenant,
+            session=session,
+        )
+        slots = availability["slots"]
+
+    return {
+        "timezone": branch.timezone,
+        "date_from": date_from.isoformat(),
+        "date_to": date_to.isoformat(),
+        "bookings": [BookingResponse.from_model(row).model_dump(mode="json") for row in rows],
+        "slots": slots,
+    }
+
+
 @router.post("/bookings", response_model=BookingResponse, status_code=status.HTTP_201_CREATED, tags=["bookings"])
 def create_booking_endpoint(
     payload: BookingCreateRequest,
@@ -811,6 +867,9 @@ def list_bookings(
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     branch_id: int | None = Query(default=None, gt=0),
+    service_id: int | None = Query(default=None, gt=0),
+    employee_id: int | None = Query(default=None, gt=0),
+    resource_id: int | None = Query(default=None, gt=0),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     tenant: dict = Depends(tenant_context),
@@ -831,6 +890,12 @@ def list_bookings(
         if member is None:
             raise HTTPException(status_code=403, detail="Branch is outside the authenticated scope")
         query = query.where(Booking.branch_id == branch_id)
+    if service_id is not None:
+        query = query.where(Booking.service_id == service_id)
+    if employee_id is not None:
+        query = query.where(Booking.employee_id == employee_id)
+    if resource_id is not None:
+        query = query.where(Booking.resource_id == resource_id)
     if status_filter is not None:
         query = query.where(Booking.status == status_filter)
     if date_from is not None:

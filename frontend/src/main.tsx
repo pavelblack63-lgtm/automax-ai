@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import './styles/admin.css';
 import {getHealth, getOrganizations, getOverview, getBranches, getServices, getEmployees, getResources, getUsers, getIntegrations, getBookings, getAvailability, login, OrganizationOption, Overview, setOrganizationId} from './api/client';
 import {DataPage} from './components/DataPage';
+import {CalendarPage} from './components/CalendarPage';
 
 const nav = ['Обзор','Записи','Календарь','Услуги','Сотрудники','Филиалы','Посты обслуживания','Интеграции','Пользователи и доступ','Настройки'];
 
@@ -97,7 +98,7 @@ function App() {
           : active === 'Пользователи и доступ' ? <DataPage title="Пользователи и доступ" load={getUsers} refreshKey={selectedOrganizationId ?? 0}/>
           : active === 'Интеграции' ? <DataPage title="Интеграции" load={getIntegrations} refreshKey={selectedOrganizationId ?? 0}/>
           : active === 'Записи' ? <DataPage title="Записи" load={() => getBookings()} refreshKey={selectedOrganizationId ?? 0}/>
-          : active === 'Календарь' ? <div className="empty"><h2>Календарь</h2><p>Свободные слоты запрашиваются через <code>GET /availability</code>. Формирует office grid backend с учетом графика и буферов.</p></div>
+          : active === 'Календарь' ? <CalendarPage refreshKey={selectedOrganizationId ?? 0}/>
           : active === 'Настройки' ? <div className="empty"><h2>Настройки</h2><p>Настройки интеграций и организации доступны через backend API.</p></div>
           : <div className="empty"><h2>{active}</h2><p>Раздел в разработке.</p></div>}
       </section>

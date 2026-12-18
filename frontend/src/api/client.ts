@@ -70,6 +70,14 @@ export function getBookings(params: {status?: string; branch_id?: number; date_f
   return request(`/bookings${query.size ? `?${query.toString()}` : ''}`);
 }
 
+export function getCalendar(params: {branch_id: number; date_from: string; date_to: string; service_id?: number; employee_id?: number; resource_id?: number}): Promise<{timezone: string; bookings: BookingSummary[]; slots: string[]}> {
+  const query = new URLSearchParams({branch_id: String(params.branch_id), date_from: params.date_from, date_to: params.date_to});
+  if (params.service_id) query.set('service_id', String(params.service_id));
+  if (params.employee_id) query.set('employee_id', String(params.employee_id));
+  if (params.resource_id) query.set('resource_id', String(params.resource_id));
+  return request(`/calendar?${query.toString()}`);
+}
+
 export function getAvailability(params: {branch_id: number; service_id: number; employee_id?: number; resource_id?: number; date_from?: string; date_to?: string}): Promise<{slots: string[]; timezone: string}> {
   const query = new URLSearchParams({branch_id: String(params.branch_id), service_id: String(params.service_id)});
   if (params.employee_id) query.set('employee_id', String(params.employee_id));
