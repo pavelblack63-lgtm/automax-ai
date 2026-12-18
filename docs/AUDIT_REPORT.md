@@ -12,6 +12,9 @@
 - MAX webhook честно возвращает 501 до актуальной официальной документации и не выдаётся за готовую интеграцию.
 - RBAC, JWT, password hashing, tenant context, webhook replay protection и security headers реализованы.
 
+## Повторный аудит AUDIT_AND_FIX
+Если отдельный документ отсутствует в workspace, audit выполняется по AutoMAX_AI_TZ_v2.0 и этому отчёту.
+
 ## Критические оставшиеся вопросы
 - Production Telegram/MAX bot processing must receive credentials and connect to real Booking Engine channel bridge.
 - MAX official webhook/signature/payload is not independently verified in this environment.
@@ -19,6 +22,15 @@
 - Nginx HTTPS and domain certificates require production domain.
 - Frontend still has unimplemented calendar and settings/detail pages; they must not be presented as production ready.
 - Service/employee/resource compatibility APIs and full employee schedules UI require CRUD completion.
+
+## Audit status matrix
+- Multi-Tenant и RBAC: реализовано частично с реальным JWT/membership.
+- Booking Engine: реализован на SQLAlchemy, transaction/locks/outbox/audit.
+- Telegram: core adapter существует, но production channel bridge не соединён с live credentials.
+- MAX: webhook и production adapter не заявлены готовыми до official API verification.
+- Admin calendar: day/week/month UI реализован после production build.
+- Settings/detail UI: не завершены.
+- Docker/backup/PostgreSQL: инфраструктура и backup test готовы частично и протестированы локально.
 
 ## Тестовое состояние
 - 76 passed
